@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <!-- 禁止缩放保证交互准确 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AR 圣诞花园 (UI适配版)</title>
+
+  <!-- A-Frame -->
+  <script src="https://aframe.io/releases/1.3.0/aframe.min.js"></script>
+  <!-- AR.js -->
+  <script src="https://raw.githack.com/AR-js-org/AR.js/master/aframe/build/aframe-ar.js"></script>
+
+  <style>
+    /* 基础防止滚动 */
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: transparent !important;
+      background: none !important;
+    }
+
+    /* 视频层 (最底层) */
+    #arjs-video {
+      width: 100vw !important;
+      height: 100vh !important;
+      position: absolute !important;
+      top: 0 !important;
+      left: 0 !important;
+      z-index: -1 !important;
+      object-fit: cover !important;
+      display: block !important;
+    }
+
+    /* 3D 画布层 (中间层) */
+    .a-canvas {
+      width: 100% !important;
+      height: 100% !important;
+      position: absolute !important;
+      top: 0; left: 0;
+      z-index: 1 !important;
+      background-color: transparent !important;
+      opacity: 1 !important;
+    }
+
+    /* UI 提示层 (最顶层) */
+    .ui-container {
+      position: fixed;
+      bottom: 10%;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9999;
+      pointer-events: none; /* 让点击穿透 */
+      width: auto;
+      white-space: nowrap;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+
+    .tip-box {
+      background: rgba(0, 0, 0, 0.65);
+      color: #fff;
+      padding: 12px 18px;
+      border-radius: 50px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 15px;
+      border: 1px solid rgba(255,255,255,0.2);
+      backdrop-filter: blur(6px);
+      box-shadow: 0 4px 15px rgba(0,0,0,0.25);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* 清除按钮需要响应交互，所以 pointer-events: auto */
+    .clear-button {
+      pointer-events: auto;
+      background: rgba(255,255,255,0.12);
+      color: #fff;
+      border: 0;
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 14px;
+      cursor: pointer;
+      backdrop-filter: blur(4px);
+    }
+  </style>
+</head>
+<body>
+  <!-- UI -->
+  <div class="ui-container">
+    <div class="tip-box">
+      <span>🎄</span>
+      点击屏幕种植礼物
+      <span>🎁</span>
+    </div>
+    <button id="clear-scene" class="clear-button" title="清除场景内的物品">清空</button>
+  </div>
+
+  <script>
+    // tap-handler: 使用 THREE.Raycaster 做点击到隐形地面(hit test)
+    AFRAME.registerComponent('tap-handler', {
+      init: function () {
+        this.sceneEl = this.el.sceneEl;
+        this.camera = null;
+        this.raycaster = new THREE.Raycaster();
+        this.mouse = new THREE.Vector2();
+        this.groundEl = null;
+
+        this.onPointer = this.onPointer.bind(this);
+        this.clearScene = this.clearScene.bind(this);
+
+        // 等待 scene 和 camera 就绪
+        if (this.sceneEl.hasLoaded) {
+          this.setup();
+        } else {
+          this.sceneEl.addEventListener('loaded', () => this.setup());
+        }
+      },
+
+      setup: function () {
+        this.camera = this.sceneEl.camera;
+        this.groundEl = document.getElementById('invisible-ground');
+
+        // 如果 ground 不存在，创建一个（防止用户忘记）
+        if (!this.groundEl) {
+          this.groundEl = document.createElement('a-plane');
+          this.groundEl.setAttribute('id', 'invisible-ground');
+          this.groundEl.setAttribute('class', 'clickable');
+          this.groundEl.setAttribute('position', '0 -1.5 0');
+          this.groundEl.setAttribute('rotation', '-90 0 0');
+          this.groundEl.setAttribute('width', '200');
+          this.groundEl.setAttribute('height', '200');
+          this.groundEl.setAttribute('material', 'shader: flat; opacity: 0; transparent: true;');
+          this.sceneEl.appendChild(this.groundEl);
+        }
+
+        // 监听 DOM pointer 事件（mouse & touch）
+        const canvas = this.sceneEl.canvas || this.sceneEl.renderer.domElement;
+        if (canvas) {
+          canvas.addEventListener('pointerdown', this.onPointer, { passive: true });
+        } else {
+          // 兜底监听 window
+          window.addEventListener('pointerdown', this.onPointer, { passive: true });
+        }
+
+        // 清空按钮
+        const clearBtn = document.getElementById('clear-scene');
+        if (clearBtn) clearBtn.addEventListener('click', this.clearScene);
+      },
+
+      onPointer: function (evt) {
+        // 获取屏幕坐标（支持 touch 和 mouse）
+        const touch = (evt.touches && evt.touches[0]) || evt;
+        const x = touch.clientX;
+        const y = touch.clientY;
+
+        // 规范化为 NDC（-1..1）
+        this.mouse.x = (x / window.innerWidth) * 2 - 1;
+        this.mouse.y = - (y / window.innerHeight) * 2 + 1;
+
+        // 从相机发射射线
+        this.raycaster.setFromCamera(this.mouse, this.camera);
+
+        // 使用 object3D 来做相交测试
+        const intersects = this.raycaster.intersectObject(this.groundEl.object3D, true);
+        if (intersects.length > 0) {
+          const point = intersects[0].point;
+          this.spawnItem(point, this.sceneEl);
+        }
+      },
+
+      spawnItem: function (point, scene) {
+        const items = [
+          // 树
+          `<a-entity scale="0.3 0.3 0.3">
+              <a-cone height="1.5" radius-bottom="0.6" color="#2E7D32" shadow></a-cone>
+              <a-sphere position="0 0.8 0" radius="0.1" color="gold" material="emissive: gold; emissiveIntensity: 0.6"></a-sphere>
+              <a-sphere position="0.3 0.3 0.2" radius="0.08" color="#C62828"></a-sphere>
+              <a-sphere position="-0.2 0.5 -0.2" radius="0.08" color="#1976D2"></a-sphere>
+           </a-entity>`,
+          // 礼物
+          `<a-entity scale="0.25 0.25 0.25">
+              <a-box color="#D32F2F" shadow></a-box>
+              <a-box scale="1.1 0.15 1.1" color="#FFD700" material="metalness: 0.6; roughness: 0.3"></a-box>
+              <a-box scale="0.15 1.1 1.1" color="#FFD700" material="metalness: 0.6; roughness: 0.3"></a-box>
+           </a-entity>`,
+          // 雪人
+          `<a-entity scale="0.25 0.25 0.25">
+              <a-sphere position="0 0 0" radius="0.5" color="#FAFAFA" shadow></a-sphere>
+              <a-sphere position="0 0.7 0" radius="0.35" color="#FAFAFA" shadow></a-sphere>
+              <a-cone position="0 0.7 0.3" rotation="90 0 0" radius-bottom="0.05" height="0.3" color="#FF9800"></a-cone>
+              <a-cylinder height="0.4" radius="0.4" position="0 1.1 0" material="color: #333; side: double; open-ended: true;"></a-cylinder>
+              <a-sphere position="0.15 0.75 0.28" radius="0.03" color="black"></a-sphere>
+              <a-sphere position="-0.15 0.75 0.28" radius="0.03" color="black"></a-sphere>
+           </a-entity>`
+        ];
+
+        const html = items[Math.floor(Math.random() * items.length)];
+        const el = document.createElement('a-entity');
+
+        // 放在点击点上，稍微抬高一点以避免穿插
+        el.setAttribute('position', `${point.x} ${point.y + 0.01} ${point.z}`);
+        el.setAttribute('rotation', `0 ${Math.random() * 360} 0`);
+        // 使用非常小的初始比例，而非 0（避免某些渲染问题）
+        el.setAttribute('scale', '0.001 0.001 0.001');
+        el.innerHTML = html;
+
+        // 名字空间动画，兼容 A-Frame
+        el.setAttribute('animation__pop', 'property: scale; to: 1 1 1; dur: 800; easing: easeOutElastic');
+
+        // 为方便后续清除，打上一个类
+        el.classList.add('spawned-item');
+
+        scene.appendChild(el);
+      },
+
+      clearScene: function () {
+        const spawned = this.sceneEl.querySelectorAll('.spawned-item');
+        spawned.forEach(node => node.parentNode && node.parentNode.removeChild(node));
+      },
+
+      remove: function () {
+        // 清理监听
+        const canvas = this.sceneEl.canvas || this.sceneEl.renderer.domElement;
+        if (canvas) canvas.removeEventListener('pointerdown', this.onPointer);
+        window.removeEventListener('pointerdown', this.onPointer);
+        const clearBtn = document.getElementById('clear-scene');
+        if (clearBtn) clearBtn.removeEventListener('click', this.clearScene);
+      }
+    });
+  </script>
+
+  <!-- 场景配置 -->
+  <a-scene
+    embedded
+    arjs="sourceType: webcam; debugUIEnabled: false; detectionMode: mono_and_matrix; matrixCodeType: 3x3;"
+    renderer="logarithmicDepthBuffer: true; antialias: true; colorManagement: true; alpha: true;"
+    vr-mode-ui="enabled: false"
+    tap-handler>
+    <!-- 相机: 在 AR.js 中，通常由 AR 系统控制，所以禁用 look-controls -->
+    <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+
+    <!-- 灯光 -->
+    <a-light type="ambient" color="#FFF" intensity="0.8"></a-light>
+    <a-light type="directional" position="-1 2 1" intensity="0.6" castShadow="true"></a-light>
+
+    <!-- 隐形地面: 保持透明材质以允许射线检测 -->
+    <a-plane
+      id="invisible-ground"
+      class="clickable"
+      position="0 -1.5 0"
+      rotation="-90 0 0"
+      width="200"
+      height="200"
+      material="shader: flat; opacity: 0; transparent: true">
+    </a-plane>
+  </a-scene>
+</body>
+</html>
